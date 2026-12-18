@@ -4,10 +4,12 @@ import pytest
 from tree_sitter_language_pack import get_parser
 
 from tests.conftest import parse_fixture
+from treepeat.config import LSHSettings, PipelineSettings, RulesSettings, get_settings, set_settings
 from treepeat.pipeline.languages import LANGUAGE_CONFIGS
 from treepeat.pipeline.languages.markdown import _resolve_code_block_language
 from treepeat.pipeline.languages.mermaid import MermaidConfig
 from treepeat.pipeline.parse import detect_language, parse_file
+from treepeat.pipeline.pipeline import run_pipeline
 from treepeat.pipeline.region_extraction import extract_all_regions
 from treepeat.pipeline.rules.engine import RuleEngine, build_default_rules, build_loose_rules
 from treepeat.pipeline.shingle import ASTShingler
@@ -139,3 +141,34 @@ def test_embedded_mermaid_shingles_overlap_with_standalone():
 
     assert md_shingles and standalone_shingles
     assert md_shingles & standalone_shingles, "Markdown mermaid block and standalone file share no shingles"
+
+
+@pytest.fixture
+def restore_settings():
+    previous = get_settings()
+    yield
+    set_settings(previous)
+
+
+@pytest.mark.usefixtures("restore_settings")
+@pytest.mark.parametrize(
+    ("ruleset", "relabel"),
+    [("default", False), ("loose", False), ("loose", True)],
+)
+def test_embedded_mermaid_matches_standalone_file_exactly(tmp_path, ruleset, relabel):
+    diagram = fixture_flow.read_text()
+    (tmp_path / "flow.mmd").write_text(diagram)
+    if relabel:
+        diagram = diagram.replace("Receive request", "Get request").replace("Return 401", "Deny")
+    (tmp_path / "doc.md").write_text(f"# Doc\n\nIntro.\n\n```mermaid\n{diagram}```\n")
+
+    set_settings(
+        PipelineSettings(
+            rules=RulesSettings(ruleset=ruleset),
+            lsh=LSHSettings(similarity_percent=1.0, min_lines=5),
+        )
+    )
+    result = run_pipeline(tmp_path)
+
+    matches = [g for g in result.similar_groups if {r.path.name for r in g.regions} == {"flow.mmd", "doc.md"}]
+    assert matches, f"Expected doc.md's mermaid block to match flow.mmd at 100% ({ruleset})"
