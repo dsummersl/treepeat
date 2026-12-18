@@ -10,36 +10,80 @@ from treepeat.pipeline.region_extraction import extract_regions
 from treepeat.pipeline.rules.engine import RuleEngine, build_default_rules
 from treepeat.pipeline.shingle import ASTShingler, _word_windows
 
-MARKDOWN_DIR = Path(__file__).parent.parent.parent / "fixtures" / "markdown"
-PARAGRAPHS_A = MARKDOWN_DIR / "paragraphs_a.md"
-PARAGRAPHS_B = MARKDOWN_DIR / "paragraphs_b.md"
-LISTS_A = MARKDOWN_DIR / "lists_a.md"
-LISTS_B = MARKDOWN_DIR / "lists_b.md"
+PROSE_DIR = Path(__file__).parent.parent.parent / "fixtures" / "markdown" / "prose"
 
 
-IDENTICAL_PARAGRAPH = {PARAGRAPHS_A: 3, PARAGRAPHS_B: 3}
-EDITED_PARAGRAPH = {PARAGRAPHS_A: 12, PARAGRAPHS_B: 12}
-UNRELATED_PARAGRAPH = (PARAGRAPHS_A, 21)
-IDENTICAL_LIST = {LISTS_A: 3, LISTS_B: 3}
-ORDERED_VS_UNORDERED_LIST = {LISTS_A: 13, LISTS_B: 13}
-EDITED_LIST = {LISTS_A: 22, LISTS_B: 22}
-UNRELATED_LIST = (LISTS_B, 33)
+def _block(name: str) -> str:
+    return (PROSE_DIR / f"{name}.md").read_text()
 
 
-def _detect(similarity: float) -> SimilarityResult:
-    set_settings(
-        PipelineSettings(
-            rules=RulesSettings(additional_regions={"markdown": {"paragraph", "list"}}),
-            lsh=LSHSettings(similarity_percent=similarity),
+def _numbered(text: str) -> str:
+    return "".join(f"{i}. {line[2:]}\n" for i, line in enumerate(text.splitlines(), 1))
+
+
+DOCUMENTS: dict[str, list[tuple[str, str]]] = {
+    "a.md": [
+        ("install", _block("install")),
+        ("configuration", _block("configuration")),
+        ("weather", _block("weather")),
+        ("setup", _block("setup")),
+        ("release", _block("release")),
+        ("review", _block("review")),
+    ],
+    "b.md": [
+        ("install", _block("install")),
+        ("configuration", _block("configuration").replace("precedence", "priority")),
+        ("setup", _block("setup")),
+        ("release", _numbered(_block("release"))),
+        ("review", _block("review").replace("sample", "example")),
+        ("groceries", _block("groceries")),
+    ],
+}
+
+
+def _write_document(path: Path, sections: list[tuple[str, str]]) -> dict[str, int]:
+    lines: list[str] = []
+    starts: dict[str, int] = {}
+    for name, body in sections:
+        lines += [f"## {name.title()}", ""]
+        starts[name] = len(lines) + 1
+        lines += [*body.splitlines(), ""]
+    path.write_text("\n".join(lines))
+    return starts
+
+
+@pytest.fixture(scope="module")
+def corpus(tmp_path_factory) -> tuple[Path, dict[str, dict[str, int]]]:
+    root = tmp_path_factory.mktemp("markdown_prose")
+    starts = {name: _write_document(root / name, sections) for name, sections in DOCUMENTS.items()}
+    return root, starts
+
+
+@pytest.fixture
+def detect(corpus):
+    root, _ = corpus
+
+    def run(similarity: float) -> SimilarityResult:
+        set_settings(
+            PipelineSettings(
+                rules=RulesSettings(additional_regions={"markdown": {"paragraph", "list"}}),
+                lsh=LSHSettings(similarity_percent=similarity),
+            )
         )
-    )
-    return run_pipeline(MARKDOWN_DIR)
+        return run_pipeline(root)
 
-
-@pytest.fixture(autouse=True)
-def _reset_settings():
-    yield
+    yield run
     set_settings(PipelineSettings())
+
+
+@pytest.fixture
+def where(corpus):
+    root, starts = corpus
+
+    def locate(section: str, *docs: str) -> dict[Path, int]:
+        return {root / doc: starts[doc][section] for doc in docs or tuple(DOCUMENTS)}
+
+    return locate
 
 
 def _grouped(result: SimilarityResult, region_type: str, starts: dict[Path, int]) -> bool:
@@ -50,8 +94,8 @@ def _grouped(result: SimilarityResult, region_type: str, starts: dict[Path, int]
     return False
 
 
-def _in_any_group(result: SimilarityResult, region_type: str, location: tuple[Path, int]) -> bool:
-    path, start = location
+def _in_any_group(result: SimilarityResult, region_type: str, location: dict[Path, int]) -> bool:
+    ((path, start),) = location.items()
     return any(
         r.region_type == region_type and r.path == path and r.start_line == start
         for group in result.similar_groups
@@ -59,48 +103,46 @@ def _in_any_group(result: SimilarityResult, region_type: str, location: tuple[Pa
     )
 
 
-def test_identical_paragraphs_detected():
-    assert _grouped(_detect(1.0), "paragraph", IDENTICAL_PARAGRAPH)
+def test_identical_paragraphs_detected(detect, where):
+    assert _grouped(detect(1.0), "paragraph", where("install"))
 
 
-def test_identical_lists_detected():
-    assert _grouped(_detect(1.0), "list", IDENTICAL_LIST)
+def test_identical_lists_detected(detect, where):
+    assert _grouped(detect(1.0), "list", where("setup"))
 
 
-def test_edited_paragraph_not_identical():
-
-    assert not _grouped(_detect(1.0), "paragraph", EDITED_PARAGRAPH)
-
-
-def test_edited_list_not_identical():
-    assert not _grouped(_detect(1.0), "list", EDITED_LIST)
+def test_edited_paragraph_not_identical(detect, where):
+    assert not _grouped(detect(1.0), "paragraph", where("configuration"))
 
 
-def test_edited_paragraph_detected_at_90():
-    assert _grouped(_detect(0.9), "paragraph", EDITED_PARAGRAPH)
+def test_edited_list_not_identical(detect, where):
+    assert not _grouped(detect(1.0), "list", where("review"))
 
 
-def test_edited_list_detected_at_90():
-    assert _grouped(_detect(0.9), "list", EDITED_LIST)
+def test_edited_paragraph_detected_at_90(detect, where):
+    assert _grouped(detect(0.9), "paragraph", where("configuration"))
 
 
-def test_ordered_and_unordered_list_with_same_items_detected_at_90():
-    assert _grouped(_detect(0.9), "list", ORDERED_VS_UNORDERED_LIST)
+def test_edited_list_detected_at_90(detect, where):
+    assert _grouped(detect(0.9), "list", where("review"))
 
 
-def test_identical_matches_still_reported_at_90():
-    result = _detect(0.9)
-    assert _grouped(result, "paragraph", IDENTICAL_PARAGRAPH)
-    assert _grouped(result, "list", IDENTICAL_LIST)
+def test_ordered_and_unordered_list_with_same_items_detected_at_90(detect, where):
+    assert _grouped(detect(0.9), "list", where("release"))
 
 
-def test_unrelated_paragraph_not_matched():
+def test_identical_matches_still_reported_at_90(detect, where):
+    result = detect(0.9)
+    assert _grouped(result, "paragraph", where("install"))
+    assert _grouped(result, "list", where("setup"))
 
-    assert not _in_any_group(_detect(0.9), "paragraph", UNRELATED_PARAGRAPH)
+
+def test_unrelated_paragraph_not_matched(detect, where):
+    assert not _in_any_group(detect(0.9), "paragraph", where("weather", "a.md"))
 
 
-def test_unrelated_list_not_matched():
-    assert not _in_any_group(_detect(0.9), "list", UNRELATED_LIST)
+def test_unrelated_list_not_matched(detect, where):
+    assert not _in_any_group(detect(0.9), "list", where("groceries", "b.md"))
 
 
 @pytest.mark.parametrize(

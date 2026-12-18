@@ -1,0 +1,6 @@
+- Read the description to understand the intent of the change
+- Check that new behaviour is covered by automated tests
+- Run the change locally against a realistic sample project
+- Look for duplicated logic that could be shared instead
+- Confirm the documentation matches the new behaviour
+- Leave clear and actionable comments for the author

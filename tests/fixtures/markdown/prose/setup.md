@@ -1,0 +1,7 @@
+- Clone the repository from the remote server
+- Create a fresh virtual environment for the project
+- Install all dependencies using the lock file
+- Run the full test suite to verify the setup
+- Configure your editor to use the project formatter
+- Commit your changes on a feature branch
+- Open a pull request and request a review

@@ -1,0 +1,6 @@
+- Bump the version number in the package metadata
+- Update the changelog with every user facing change
+- Tag the release commit with the new version number
+- Build the source and wheel distributions locally
+- Upload the distributions to the package index
+- Announce the release on the project mailing list

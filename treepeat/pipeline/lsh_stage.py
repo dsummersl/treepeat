@@ -60,12 +60,14 @@ class UnionFind:
 
         self.parent: dict[str, str] = {}
         self.rank: dict[str, int] = {}
+        self.members: dict[str, list[str]] = {}
 
     def find(self, key: str) -> str:
 
         if key not in self.parent:
             self.parent[key] = key
             self.rank[key] = 0
+            self.members[key] = [key]
             return key
 
         if self.parent[key] != key:
@@ -81,12 +83,15 @@ class UnionFind:
             return
 
         if self.rank[root1] < self.rank[root2]:
-            self.parent[root1] = root2
-        elif self.rank[root1] > self.rank[root2]:
-            self.parent[root2] = root1
-        else:
-            self.parent[root2] = root1
+            root1, root2 = root2, root1
+        self.parent[root2] = root1
+        if self.rank[root1] == self.rank[root2]:
             self.rank[root1] += 1
+        self.members[root1].extend(self.members.pop(root2))
+
+    def group_members(self, key: str) -> list[str]:
+
+        return self.members[self.find(key)]
 
     def get_groups(self) -> dict[str, list[str]]:
 
@@ -145,18 +150,34 @@ def _is_pairwise_similar(
 
 
 def _append_pairwise_similar(
-    uf: UnionFind,
+    edges: list[tuple[float, str, str]],
     current_key: str,
     similar_keys: list[str],
     sig: RegionSignature,
     key_to_sig: dict[str, RegionSignature],
     similarity_percent: float,
 ) -> None:
-    pairwise_similar_keys = [
-        sk for sk in similar_keys if sk != current_key if _is_pairwise_similar(sk, sig, key_to_sig, similarity_percent)
-    ]
-    for similar_key in pairwise_similar_keys:
-        uf.union(current_key, str(similar_key))
+    for similar_key in similar_keys:
+        if similar_key != current_key and _is_pairwise_similar(similar_key, sig, key_to_sig, similarity_percent):
+            similarity = _compute_pair_similarity(sig, key_to_sig[similar_key])
+            edges.append((similarity, current_key, str(similar_key)))
+
+
+def _groups_overlap(keys1: list[str], keys2: list[str], key_to_sig: dict[str, RegionSignature]) -> bool:
+
+    return any(_regions_overlap(key_to_sig[k1].region, key_to_sig[k2].region) for k1 in keys1 for k2 in keys2)
+
+
+def _union_edges(
+    uf: UnionFind,
+    edges: list[tuple[float, str, str]],
+    key_to_sig: dict[str, RegionSignature],
+) -> None:
+    for _similarity, key1, key2 in sorted(edges, key=lambda edge: edge[0], reverse=True):
+        members1, members2 = uf.group_members(key1), uf.group_members(key2)
+        if members1 is members2 or _groups_overlap(members1, members2, key_to_sig):
+            continue
+        uf.union(key1, key2)
 
 
 def _build_union_find_from_lsh(
@@ -171,6 +192,7 @@ def _build_union_find_from_lsh(
     key_to_sig: dict[str, RegionSignature] = {_sig_key(sig): sig for sig in signatures}
 
     min_pair_similarity = 0.8 * similarity_percent
+    edges: list[tuple[float, str, str]] = []
 
     iterable = tqdm(signatures, desc="LSH", unit="signature", file=sys.stderr) if progress else signatures
 
@@ -186,8 +208,9 @@ def _build_union_find_from_lsh(
             len(similar_keys),
         )
 
-        _append_pairwise_similar(uf, current_key, similar_keys, sig, key_to_sig, min_pair_similarity)
+        _append_pairwise_similar(edges, current_key, similar_keys, sig, key_to_sig, min_pair_similarity)
 
+    _union_edges(uf, edges, key_to_sig)
     return uf, key_to_sig
 
 
