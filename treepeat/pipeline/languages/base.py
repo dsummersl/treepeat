@@ -77,6 +77,10 @@ class LanguageConfig(ABC):
 
         pass
 
+    def get_text_node_types(self) -> frozenset[str]:
+
+        return frozenset()
+
 
 def _rule_anonymizes_name(rule: Rule, language: str, node_types: tuple[str, ...]) -> bool:
 

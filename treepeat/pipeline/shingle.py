@@ -1,4 +1,5 @@
 import logging
+import re
 import sys
 from collections import deque
 from pathlib import Path
@@ -10,6 +11,7 @@ from tree_sitter import Node
 from treepeat.models.ast import ParsedFile
 from treepeat.models.normalization import NodeRepresentation, SkipNode
 from treepeat.models.shingle import CompactShingleList, Shingle, ShingledRegion, ShingleList
+from treepeat.pipeline.languages import LANGUAGE_CONFIGS
 from treepeat.pipeline.region_extraction import ExtractedRegion
 from treepeat.pipeline.rules.engine import RuleEngine
 from treepeat.pipeline.rules.models import SkipNodeException
@@ -20,6 +22,18 @@ __all__ = ["ASTShingler", "shingle_regions"]
 
 
 MAX_NODE_VALUE_LENGTH = 50
+
+_WORD_RE = re.compile(r"\w+")
+TEXT_NODE_NAME = "text"
+
+
+def _word_windows(text: str, size: int) -> list[str]:
+
+    words = _WORD_RE.findall(text.lower())
+    if not words:
+        return []
+    size = min(size, len(words))
+    return [" ".join(words[i : i + size]) for i in range(len(words) - size + 1)]
 
 
 class ASTShingler:
@@ -35,6 +49,17 @@ class ASTShingler:
         self.rule_engine = rule_engine
         self.k = k
         self.symbols = symbols
+        self._text_node_types: dict[str, frozenset[str]] = {}
+
+    def _text_windows(self, node: Node, language: str, source: bytes) -> list[str] | None:
+
+        if language not in self._text_node_types:
+            config = LANGUAGE_CONFIGS.get(language)
+            self._text_node_types[language] = config.get_text_node_types() if config else frozenset()
+        if node.type not in self._text_node_types[language]:
+            return None
+        text = source[node.start_byte : node.end_byte].decode("utf-8", errors="ignore")
+        return _word_windows(text, self.k)
 
     def _extract_compact(self, root: Node, language: str, source: bytes) -> list[str]:
 
@@ -43,6 +68,11 @@ class ASTShingler:
         contents: list[str] = []
         path: list[str] = []
 
+        def emit() -> None:
+            if len(path) >= self.k:
+                content = "→".join(path[-self.k :])
+                contents.append(symbols.setdefault(content, content))
+
         def traverse(node: Node) -> None:
             try:
                 name, value = self._apply_rules(
@@ -50,12 +80,17 @@ class ASTShingler:
                 )
             except SkipNodeException:
                 return
-            path.append(f"{name}({value})" if value else name)
-            if len(path) >= self.k:
-                content = "→".join(path[-self.k :])
-                contents.append(symbols.setdefault(content, content))
-            for child in node.children:
-                traverse(child)
+            windows = self._text_windows(node, language, source)
+            path.append(name if windows is not None or not value else f"{name}({value})")
+            emit()
+            if windows is None:
+                for child in node.children:
+                    traverse(child)
+            else:
+                for window in windows:
+                    path.append(f"{TEXT_NODE_NAME}({window})")
+                    emit()
+                    path.pop()
             path.pop()
 
         traverse(root)
@@ -185,6 +220,20 @@ class ASTShingler:
 
         shingles: list[Shingle] = []
 
+        def emit(path: deque[tuple[NodeRepresentation, Node]]) -> None:
+            if len(path) < self.k:
+                return
+            shingle_path = list(path)[-self.k :]
+            shingle_content = "→".join(str(node_repr) for node_repr, _ in shingle_path)
+            last_node = shingle_path[-1][1]
+            shingles.append(
+                Shingle(
+                    content=shingle_content,
+                    start_line=last_node.start_point[0] + 1,
+                    end_line=last_node.end_point[0] + 1,
+                )
+            )
+
         def traverse(node: Node, path: deque[tuple[NodeRepresentation, Node]]) -> None:
 
             try:
@@ -192,24 +241,20 @@ class ASTShingler:
             except SkipNode:
                 return
 
+            windows = self._text_windows(node, language, source)
+            if windows is not None:
+                node_repr = NodeRepresentation(name=node_repr.name)
             path.append((node_repr, node))
+            emit(path)
 
-            if len(path) >= self.k:
-                shingle_path = list(path)[-self.k :]
-                shingle_reprs = [repr for repr, _ in shingle_path]
-                shingle_nodes = [n for _, n in shingle_path]
-
-                shingle_content = "→".join(str(repr) for repr in shingle_reprs)
-
-                last_node = shingle_nodes[-1]
-                start_line = last_node.start_point[0] + 1
-                end_line = last_node.end_point[0] + 1
-
-                shingle = Shingle(content=shingle_content, start_line=start_line, end_line=end_line)
-                shingles.append(shingle)
-
-            for child in node.children:
-                traverse(child, path)
+            if windows is None:
+                for child in node.children:
+                    traverse(child, path)
+            else:
+                for window in windows:
+                    path.append((NodeRepresentation(name=TEXT_NODE_NAME, value=window), node))
+                    emit(path)
+                    _ = path.pop()
 
             _ = path.pop()
 
