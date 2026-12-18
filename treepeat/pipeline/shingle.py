@@ -36,7 +36,7 @@ class ASTShingler:
         self.k = k
         self.symbols = symbols
 
-    def _extract_compact(self, root: Node, language: str, source: bytes) -> list[str]:
+    def _extract_compact(self, root: Node, language: str, source: bytes, skip_root: bool = False) -> list[str]:
 
         assert self.symbols is not None
         symbols = self.symbols
@@ -58,20 +58,24 @@ class ASTShingler:
                 traverse(child)
             path.pop()
 
-        traverse(root)
+        for start in root.children if skip_root else [root]:
+            traverse(start)
         return contents
 
     def _shingle_compact_region(self, extracted: ExtractedRegion, source: bytes) -> ShingledRegion:
         if extracted.injected_tree is not None:
             assert extracted.injected_source is not None and extracted.injected_language is not None
-            nodes = [extracted.injected_tree.root_node]
-            language, source = extracted.injected_language, extracted.injected_source
-        else:
-            nodes = extracted.nodes if extracted.nodes is not None else [extracted.node]
-            language = extracted.region.language
-        contents: list[str] = []
+            contents = self._extract_compact(
+                extracted.injected_tree.root_node,
+                extracted.injected_language,
+                extracted.injected_source,
+                skip_root=True,
+            )
+            return ShingledRegion(region=extracted.region, shingles=CompactShingleList.from_contents(contents))
+        nodes = extracted.nodes if extracted.nodes is not None else [extracted.node]
+        contents = []
         for node in nodes:
-            contents.extend(self._extract_compact(node, language, source))
+            contents.extend(self._extract_compact(node, extracted.region.language, source))
         return ShingledRegion(region=extracted.region, shingles=CompactShingleList.from_contents(contents))
 
     def _shingle_injected_region(self, extracted_region: ExtractedRegion) -> list[Shingle]:
@@ -84,10 +88,12 @@ class ASTShingler:
             "injected_language and injected_source must be set when injected_tree is set"
         )
 
+        # WHY: standalone regions never include the wrapper root (source_file, module), so skip it to match them.
         return self._extract_shingles(
             injected_tree.root_node,
             injected_language,
             injected_source,
+            skip_root=True,
         )
 
     def _shingle_section_region(self, nodes: list[Node], language: str, source: bytes) -> list[Shingle]:
@@ -181,6 +187,7 @@ class ASTShingler:
         source: bytes,
         start_line: int | None = None,
         end_line: int | None = None,
+        skip_root: bool = False,
     ) -> list[Shingle]:
 
         shingles: list[Shingle] = []
@@ -213,7 +220,8 @@ class ASTShingler:
 
             _ = path.pop()
 
-        traverse(root, deque())
+        for start in root.children if skip_root else [root]:
+            traverse(start, deque())
         return shingles
 
 
