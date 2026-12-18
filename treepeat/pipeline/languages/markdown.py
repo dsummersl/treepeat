@@ -2,7 +2,7 @@ import logging
 
 from tree_sitter import Node
 
-from treepeat.pipeline.rules.models import Rule
+from treepeat.pipeline.rules.models import Rule, RuleAction
 
 from .base import LanguageConfig, RegionExtractionRule
 
@@ -45,12 +45,35 @@ def _resolve_code_block_language(node: Node, source: bytes) -> str:
     return ""
 
 
+_LIST_MARKERS = (
+    "[(list_marker_minus) (list_marker_plus) (list_marker_star) (list_marker_dot) (list_marker_parenthesis)] @marker"
+)
+
+
 class MarkdownConfig(LanguageConfig):
     def get_default_rules(self) -> list[Rule]:
-        return []
+        return [
+            Rule(
+                name="Normalize list markers",
+                languages=["markdown"],
+                query=_LIST_MARKERS,
+                action=RuleAction.REPLACE_NODE_TYPE,
+                params={"token": "list_marker"},
+            ),
+            Rule(
+                name="Ignore list marker text",
+                languages=["markdown"],
+                query=_LIST_MARKERS,
+                action=RuleAction.REPLACE_VALUE,
+                params={"value": ""},
+            ),
+        ]
 
     def get_loose_rules(self) -> list[Rule]:
-        return []
+        return self.get_default_rules()
+
+    def get_text_node_types(self) -> frozenset[str]:
+        return frozenset({"inline"})
 
     def get_region_extraction_rules(self) -> list[RegionExtractionRule]:
         return [
